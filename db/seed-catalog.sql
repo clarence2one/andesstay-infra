@@ -33,9 +33,6 @@ begin
   unit('CAB-02',  'CABANA',     6, 165000, 2, sys.odcivarchar2list('WIFI', 'COCINA_EQUIPADA', 'CHIMENEA', 'TERRAZA', 'VISTA_LAGO', 'ESTACIONAMIENTO'));
   unit('CAB-03',  'CABANA',     4, 135000, 2, sys.odcivarchar2list('COCINA_EQUIPADA', 'PET_FRIENDLY', 'CALEFACCION', 'ACCESO_SENDEROS', 'ESTACIONAMIENTO'));
   unit('CAB-04',  'CABANA',     8, 210000, 1, sys.odcivarchar2list('WIFI', 'COCINA_EQUIPADA', 'CHIMENEA', 'JACUZZI', 'TERRAZA', 'VISTA_MONTANA', 'ESTACIONAMIENTO'));
-  update catalog_units
-     set image_url = case when type = 'CABANA' then '/images/cabana.svg' else '/images/habitacion.svg' end
-   where image_url is null;
   commit;
 end;
 /
