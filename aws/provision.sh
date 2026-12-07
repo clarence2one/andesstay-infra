@@ -138,21 +138,53 @@ fi
 # (/api/*) con un authorizer JWT: rechaza 401 los tokens invalidos y deja pasar los validos.
 ISSUER=${AZURE_ISSUER_URI:-https://login.microsoftonline.com/5fb0afd3-b475-47e9-862b-1ce06143be35/v2.0}
 AUDIENCE=${AZURE_API_AUDIENCE:-api://e2d52786-8292-433e-a464-d575268eca38}
+# Azure AD v2.0 a veces emite el "aud" sin el prefijo "api://"; se aceptan ambas formas.
+if [[ "$AUDIENCE" == api://* ]]; then
+  AUDIENCE_LIST="${AUDIENCE},${AUDIENCE#api://}"
+else
+  AUDIENCE_LIST="${AUDIENCE}"
+fi
 AUTH_ID=$(aws apigatewayv2 get-authorizers --api-id "$API_ID" --query "Items[?Name=='andesstay-jwt']|[0].AuthorizerId" --output text)
 if [ "$AUTH_ID" = "None" ]; then
   AUTH_ID=$(aws apigatewayv2 create-authorizer --api-id "$API_ID" \
     --name andesstay-jwt --authorizer-type JWT \
     --identity-source '$request.header.Authorization' \
-    --jwt-configuration "Issuer=${ISSUER},Audience=${AUDIENCE}" \
+    --jwt-configuration "Issuer=${ISSUER},Audience=${AUDIENCE_LIST}" \
     --query AuthorizerId --output text)
+fi
+# La ruta /api/{proxy+} debe reenviar CONSERVANDO el prefijo /api/: integracion propia
+# con URI http://<eip>:8081/api/{proxy} (la del proxy generico recortaria el /api/).
+API_INT_ID=$(aws apigatewayv2 get-integrations --api-id "$API_ID" \
+  --query "Items[?IntegrationUri=='http://${EIP}:8081/api/{proxy}']|[0].IntegrationId" --output text)
+if [ "$API_INT_ID" = "None" ]; then
+  API_INT_ID=$(aws apigatewayv2 create-integration --api-id "$API_ID" \
+    --integration-type HTTP_PROXY --integration-method ANY \
+    --integration-uri "http://${EIP}:8081/api/{proxy}" --payload-format-version 1.0 \
+    --query IntegrationId --output text)
 fi
 API_ROUTE_ID=$(aws apigatewayv2 get-routes --api-id "$API_ID" --query "Items[?RouteKey=='ANY /api/{proxy+}']|[0].RouteId" --output text)
 if [ "$API_ROUTE_ID" = "None" ]; then
   aws apigatewayv2 create-route --api-id "$API_ID" --route-key 'ANY /api/{proxy+}' \
-    --target "integrations/$INT_ID" --authorization-type JWT --authorizer-id "$AUTH_ID" >/dev/null
+    --target "integrations/$API_INT_ID" --authorization-type JWT --authorizer-id "$AUTH_ID" >/dev/null
 else
   aws apigatewayv2 update-route --api-id "$API_ID" --route-id "$API_ROUTE_ID" \
-    --authorization-type JWT --authorizer-id "$AUTH_ID" >/dev/null
+    --target "integrations/$API_INT_ID" --authorization-type JWT --authorizer-id "$AUTH_ID" >/dev/null
+fi
+
+# La ruta raiz "ANY /" se crea con una integracion sin barra final (http://<eip>:8081), lo
+# que rompe el redirect de logout: al volver con "?state=..." el API Gateway devuelve 400.
+# Aseguramos la barra final para que el query string se reenvie bien.
+ROOT_ROUTE_ID=$(aws apigatewayv2 get-routes --api-id "$API_ID" --query "Items[?RouteKey=='ANY /']|[0].RouteId" --output text)
+if [ "$ROOT_ROUTE_ID" = "None" ]; then
+  ROOT_INT_ID=$(aws apigatewayv2 create-integration --api-id "$API_ID" \
+    --integration-type HTTP_PROXY --integration-method ANY \
+    --integration-uri "http://${EIP}:8081/" --payload-format-version 1.0 \
+    --query IntegrationId --output text)
+  aws apigatewayv2 create-route --api-id "$API_ID" --route-key 'ANY /' --target "integrations/$ROOT_INT_ID" >/dev/null
+else
+  ROOT_INT_ID=$(aws apigatewayv2 get-routes --api-id "$API_ID" --query "Items[?RouteKey=='ANY /']|[0].Target" --output text | sed 's#integrations/##')
+  aws apigatewayv2 update-integration --api-id "$API_ID" --integration-id "$ROOT_INT_ID" \
+    --integration-uri "http://${EIP}:8081/" >/dev/null
 fi
 
 API_URL=$(aws apigatewayv2 get-api --api-id "$API_ID" --query ApiEndpoint --output text)
